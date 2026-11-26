@@ -21,7 +21,7 @@ module Circuit.Parser.Stream
   )
 where
 
-import Circuit.Stream (Cons (..), Snoc (..), These (..), Uncons (..))
+import Circuit.Channel (Cons (..), Snoc (..), These (..), Uncons (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Text (Text)

@@ -11,7 +11,7 @@
 -- Exits nonzero on the first category with any failure, listing them all.
 module Main (main) where
 
-import Circuit.Machine (scan)
+import Circuit.Channel (scanM)
 import Circuit.Parser (These (..))
 import Circuit.Parser.Csv (Csv (..), decodeCsv)
 import Circuit.Parser.Csv.Lexer (CsvToken (..), runCsvLexerBS)
@@ -69,7 +69,7 @@ lastSuccess = foldl step Nothing
 processCases :: [String]
 processCases =
   let input = "ab!"
-      outputs = scan (compileProcessWithInput input processSyntax)
+      outputs = scanM (processSyntax, input) (compileProcessWithInput input processSyntax)
       -- The scanned "aX" disagrees with captured "ab!" at its second token.
       -- The first leftover must nevertheless be the captured suffix "b!":
       -- that is the documented authoritative stream.
@@ -80,7 +80,7 @@ processCases =
       matching = lastSuccess (outputs input)
    in check
         "process compiler divergent tape keeps captured leftover"
-        [Just ("a", "b!"), Nothing]
+        [Nothing, Just ("a", "b!"), Nothing]
         divergent
         ++ check
           "process compiler matching tape equals whole-input syntax parse"

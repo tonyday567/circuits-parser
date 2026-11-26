@@ -142,7 +142,7 @@ where
 
 import Circuit.Category (K (..))
 import Circuit.Parser.Stream (These (..), Uncons (..))
-import Circuit.Step (Step (..))
+import Circuit.Channel (Step (..))
 import Control.Applicative (Alternative (empty, (<|>)))
 import Control.Monad (MonadPlus, void)
 import Data.Bifunctor (first)
