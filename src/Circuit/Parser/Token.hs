@@ -24,7 +24,7 @@ module Circuit.Parser.Token
   )
 where
 
-import Circuit.Parser (Parser, These (..), Uncons (..), char, runParserIdentity, satisfy, some, (<|>))
+import Circuit.Parser (Cons, Parser, These (..), Uncons (..), char, runParserIdentity, satisfy, some, (<|>))
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Functor.Identity (Identity)
 import Data.IntMap.Strict qualified as IntMap
@@ -36,28 +36,28 @@ import Data.Text qualified as Text
 -- Token Patterns
 -- ============================================================================
 
-lowerLetter :: (Uncons f Char) => Parser Identity f Char Char
+lowerLetter :: (Uncons f Char, Cons f Char) => Parser Identity f Char Char
 lowerLetter = satisfy isAsciiLower
 
-upperLetter :: (Uncons f Char) => Parser Identity f Char Char
+upperLetter :: (Uncons f Char, Cons f Char) => Parser Identity f Char Char
 upperLetter = satisfy isAsciiUpper
 
-letter :: (Uncons f Char) => Parser Identity f Char Char
+letter :: (Uncons f Char, Cons f Char) => Parser Identity f Char Char
 letter = lowerLetter <|> upperLetter
 
-digit :: (Uncons f Char) => Parser Identity f Char Char
+digit :: (Uncons f Char, Cons f Char) => Parser Identity f Char Char
 digit = satisfy isDigit
 
-word :: (Uncons f Char) => Parser Identity f Char [Char]
+word :: (Uncons f Char, Cons f Char) => Parser Identity f Char [Char]
 word = some letter
 
-number :: (Uncons f Char) => Parser Identity f Char [Char]
+number :: (Uncons f Char, Cons f Char) => Parser Identity f Char [Char]
 number = some digit
 
-punctuation :: (Uncons f Char) => Parser Identity f Char Char
+punctuation :: (Uncons f Char, Cons f Char) => Parser Identity f Char Char
 punctuation = foldr1 (<|>) (map char ",.;:!?'\"-()[]{}@#$%&*+=<>/\\\\|~`")
 
-token :: (Uncons f Char) => Parser Identity f Char [Char]
+token :: (Uncons f Char, Cons f Char) => Parser Identity f Char [Char]
 token = word <|> number <|> fmap (: []) punctuation
 
 -- ============================================================================

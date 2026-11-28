@@ -4,8 +4,8 @@
 
 -- | Stream algebra and coalgebra for token streams.
 --
--- This module re-exports the neutral stream interface from @circuits@ and
--- supplies the concrete instances for lists, 'ByteString', and 'Text'.
+-- This module re-exports the neutral stream interface and list instances from
+-- @circuits@, and supplies the concrete 'ByteString' and 'Text' instances.
 module Circuit.Parser.Stream
   ( -- * Boundary result
     These (..),
@@ -21,7 +21,7 @@ module Circuit.Parser.Stream
   )
 where
 
-import Circuit.Channel (Cons (..), Snoc (..), These (..), Uncons (..))
+import Circuit.Uncons (Cons (..), Snoc (..), These (..), Uncons (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Text (Text)
@@ -43,7 +43,10 @@ instance Uncons ByteString Char where
       | otherwise -> These (w2c w) rest
     where
       w2c = toEnum . fromIntegral
-  nil = B.empty
+
+instance Cons ByteString Char where
+  cons = B.cons . fromIntegral . fromEnum
+  consNil = B.empty
 
 instance Uncons ByteString Word8 where
   uncons bs' = case B.uncons bs' of
@@ -51,7 +54,10 @@ instance Uncons ByteString Word8 where
     Just (w, rest)
       | B.null rest -> This w
       | otherwise -> These w rest
-  nil = B.empty
+
+instance Cons ByteString Word8 where
+  cons = B.cons
+  consNil = B.empty
 
 instance Uncons Text Char where
   uncons t = case T.uncons t of
@@ -59,4 +65,7 @@ instance Uncons Text Char where
     Just (c, rest)
       | T.null rest -> This c
       | otherwise -> These c rest
-  nil = T.empty
+
+instance Cons Text Char where
+  cons = T.cons
+  consNil = T.empty

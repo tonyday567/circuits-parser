@@ -99,9 +99,9 @@ module Circuit.Parser.Syntax
 where
 
 import Circuit.Category (Category (..), K (..))
-import Circuit.Parser (Parser (..), Uncons (..))
-import Circuit.Parser qualified as PU
 import Circuit.Channel (Step (..))
+import Circuit.Parser (Cons (..), Parser (..), Uncons (..))
+import Circuit.Parser qualified as PU
 import Circuit.Syntax
   ( Algebra (..),
     SigCompose (..),
@@ -172,12 +172,12 @@ instance Category (Syntax (ParserSyntaxSig f s) (Step (,) (,) f f (->))) where
 -- | Map primitive operations to their implementations in
 -- @Step (,) (,) f f (K m)@.
 instance
-  (Monad m, Uncons f s) =>
+  (Monad m, Uncons f s, Cons f s) =>
   Algebra (SigPrim f s) (Step (,) (,) f f (->)) (Step (,) (,) f f (K m))
   where
   type
     Ctx (SigPrim f s) (Step (,) (,) f f (->)) (Step (,) (,) f f (K m)) =
-      (Monad m, Uncons f s)
+      (Monad m, Uncons f s, Cons f s)
   alg _ _ PrimNext = unParser (PU.next @m @f @s)
   alg _ _ (PrimSatisfy p) = unParser (PU.satisfy @m @f @s p)
   alg _ _ (PrimChar c) = unParser (PU.char @m @f @s c)
@@ -186,12 +186,12 @@ instance
   alg _ _ PrimTakeRest = unParser (PU.takeRest @m @f @s)
 
 instance
-  (Monad m, Uncons f s) =>
+  (Monad m, Uncons f s, Cons f s) =>
   Algebra (SigComb f s) (Step (,) (,) f f (->)) (Step (,) (,) f f (K m))
   where
   type
     Ctx (SigComb f s) (Step (,) (,) f f (->)) (Step (,) (,) f f (K m)) =
-      (Monad m, Uncons f s)
+      (Monad m, Uncons f s, Cons f s)
   alg _ rec (CombAp pf pa) = unParser (Parser @m @f @s (rec pf) <*> Parser @m @f @s (rec pa))
   alg _ rec (CombBind p k) = unParser (Parser @m @f @s (rec p) >>= \a -> Parser @m @f @s (rec (k a)))
   alg _ rec (CombAlt p1 p2) = unParser (Parser @m @f @s (rec p1) <|> Parser @m @f @s (rec p2))
@@ -202,7 +202,7 @@ instance
 -- | Interpret syntax into a concrete parser.
 runParserSyntax ::
   forall m f s a.
-  (Monad m, Uncons f s) =>
+  (Monad m, Uncons f s, Cons f s) =>
   ParserSyntax f s a ->
   Parser m f s a
 runParserSyntax (ParserSyntax syn) = Parser (evalInto emb syn)
@@ -212,7 +212,7 @@ runParserSyntax (ParserSyntax syn) = Parser (evalInto emb syn)
 
 -- | Interpret syntax into an identity parser.
 runParserSyntaxIdentity ::
-  (Uncons f s) =>
+  (Uncons f s, Cons f s) =>
   ParserSyntax f s a ->
   f ->
   These a f
@@ -222,16 +222,16 @@ runParserSyntaxIdentity p = PU.runParserIdentity (runParserSyntax p)
 -- Instances
 -- ---------------------------------------------------------------------------
 
-instance (Uncons f s) => Functor (ParserSyntax f s) where
+instance (Uncons f s, Cons f s) => Functor (ParserSyntax f s) where
   fmap g (ParserSyntax p) =
     ParserSyntax (Oper (R (R (CombFmap g p))))
 
-instance (Uncons f s) => Applicative (ParserSyntax f s) where
+instance (Uncons f s, Cons f s) => Applicative (ParserSyntax f s) where
   pure a = ParserSyntax $ Lift $ Step $ \(st, ()) -> (st, These a st)
   ParserSyntax pf <*> ParserSyntax pa =
     ParserSyntax $ Oper $ R $ R $ CombAp pf pa
 
-instance (Uncons f s) => Monad (ParserSyntax f s) where
+instance (Uncons f s, Cons f s) => Monad (ParserSyntax f s) where
   ParserSyntax m >>= k =
     ParserSyntax $
       Oper $
@@ -239,12 +239,12 @@ instance (Uncons f s) => Monad (ParserSyntax f s) where
           R $
             CombBind m (unParserSyntax . k)
 
-instance (Uncons f s) => Alternative (ParserSyntax f s) where
+instance (Uncons f s, Cons f s) => Alternative (ParserSyntax f s) where
   empty = ParserSyntax $ Lift $ Step $ \(st, ()) -> (st, That st)
   ParserSyntax p1 <|> ParserSyntax p2 =
     ParserSyntax $ Oper $ R $ R $ CombAlt p1 p2
 
-instance (Uncons f s) => MonadPlus (ParserSyntax f s)
+instance (Uncons f s, Cons f s) => MonadPlus (ParserSyntax f s)
 
 -- ---------------------------------------------------------------------------
 -- Primitive constructors
@@ -278,31 +278,31 @@ takeRestS = ParserSyntax $ Oper $ R $ L PrimTakeRest
 tryS :: ParserSyntax f s a -> ParserSyntax f s a
 tryS (ParserSyntax p) = ParserSyntax $ Oper $ R $ R $ CombTry p
 
-optionalS :: (Uncons f s) => ParserSyntax f s a -> ParserSyntax f s (Maybe a)
+optionalS :: (Uncons f s, Cons f s) => ParserSyntax f s a -> ParserSyntax f s (Maybe a)
 optionalS = optional
 
 manyS :: ParserSyntax f s a -> ParserSyntax f s [a]
 manyS (ParserSyntax p) = ParserSyntax $ Oper $ R $ R $ CombMany p
 
-someS :: (Uncons f s) => ParserSyntax f s a -> ParserSyntax f s [a]
+someS :: (Uncons f s, Cons f s) => ParserSyntax f s a -> ParserSyntax f s [a]
 someS p = (:) <$> p <*> manyS p
 
-skipManyS :: (Uncons f s) => ParserSyntax f s a -> ParserSyntax f s ()
+skipManyS :: (Uncons f s, Cons f s) => ParserSyntax f s a -> ParserSyntax f s ()
 skipManyS p = void (manyS p)
 
-countS :: (Uncons f s) => Int -> ParserSyntax f s a -> ParserSyntax f s [a]
+countS :: (Uncons f s, Cons f s) => Int -> ParserSyntax f s a -> ParserSyntax f s [a]
 countS n p
   | n <= 0 = pure []
   | otherwise = (:) <$> p <*> countS (n - 1) p
 
-sepByS :: (Uncons f s) => ParserSyntax f s a -> ParserSyntax f s b -> ParserSyntax f s [a]
+sepByS :: (Uncons f s, Cons f s) => ParserSyntax f s a -> ParserSyntax f s b -> ParserSyntax f s [a]
 sepByS p sep = sepBy1S p sep <|> pure []
 
-sepBy1S :: (Uncons f s) => ParserSyntax f s a -> ParserSyntax f s b -> ParserSyntax f s [a]
+sepBy1S :: (Uncons f s, Cons f s) => ParserSyntax f s a -> ParserSyntax f s b -> ParserSyntax f s [a]
 sepBy1S p sep = p >>= \x -> manyS (tryS (sep *> p)) >>= \xs -> pure (x : xs)
 
 withOpertionS ::
-  (Uncons f s) =>
+  (Uncons f s, Cons f s) =>
   ParserSyntax f s a ->
   (a -> ParserSyntax f s b) ->
   ParserSyntax f s b ->
@@ -494,13 +494,13 @@ toRegex = go . unParserSyntax
 -- parser syntax tree, and consuming a token transitions to its derivative.
 -- The implementation covers the applicative + alternative + 'many' fragment;
 -- 'CombBind' is rejected because it is dependent composition.
-derive :: (Eq s, Uncons f s) => s -> ParserSyntax f s a -> ParserSyntax f s a
+derive :: (Eq s, Uncons f s, Cons f s) => s -> ParserSyntax f s a -> ParserSyntax f s a
 derive c (ParserSyntax syn) = ParserSyntax (deriveSyntax c syn)
 
 -- | Syntax-level derivative.
 deriveSyntax ::
   forall s f a.
-  (Eq s, Uncons f s) =>
+  (Eq s, Uncons f s, Cons f s) =>
   s ->
   Syntax (ParserSyntaxSig f s) (Step (,) (,) f f (->)) () (These a f) ->
   Syntax (ParserSyntaxSig f s) (Step (,) (,) f f (->)) () (These a f)
@@ -534,7 +534,7 @@ derivePrim c prim = case prim of
 -- | Derivative of a combinator.
 deriveComb ::
   forall s f a.
-  (Eq s, Uncons f s) =>
+  (Eq s, Uncons f s, Cons f s) =>
   s ->
   SigComb f s (Step (,) (,) f f (->)) (Syntax (ParserSyntaxSig f s) (Step (,) (,) f f (->))) () (These a f) ->
   Syntax (ParserSyntaxSig f s) (Step (,) (,) f f (->)) () (These a f)
@@ -584,10 +584,10 @@ stringSyntax cs = Oper (R (L (PrimString cs)))
 
 -- | Check whether a parser can succeed without consuming any input, and if
 -- so extract the value it would return.
-nullableValue :: forall f s a. (Uncons f s) => ParserSyntax f s a -> Maybe a
+nullableValue :: forall f s a. (Uncons f s, Cons f s) => ParserSyntax f s a -> Maybe a
 nullableValue p
   | nullable (firstSet p) =
-      case runParserSyntaxIdentity p (nil @f @s) of
+      case runParserSyntaxIdentity p (consNil @f @s) of
         These a _ -> Just a
         _ -> Nothing
   | otherwise = Nothing

@@ -41,7 +41,7 @@ module Circuit.Parser.ProcessCompiler
 where
 
 import Circuit.Channel (Channel (..), Moore)
-import Circuit.Parser (Uncons (..))
+import Circuit.Parser (Cons (..), Uncons (..))
 import Circuit.Parser.Syntax (ParserSyntax, derive, nullableValue)
 import Data.Proxy (Proxy (..))
 import Data.These (These (..))
@@ -54,10 +54,10 @@ import Prelude
 
 -- | Drop one element from a stream, returning the empty stream if the element
 -- was the last one.
-dropOne :: forall f s. (Uncons f s) => Proxy s -> f -> f
+dropOne :: forall f s. (Uncons f s, Cons f s) => Proxy s -> f -> f
 dropOne _ xs = case uncons @f @s xs of
   These _ rest -> rest
-  This _ -> nil @f @s
+  This _ -> consNil @f @s
   That _ -> xs
 
 -- | Compile a parser into a recurrent Moore machine whose output is the parse
@@ -68,7 +68,7 @@ dropOne _ xs = case uncons @f @s xs of
 -- >>> scanM p (compileProcess p) "ab"
 -- [Nothing,Just "a",Just "ab"]
 compileProcess ::
-  (Eq s, Uncons f s) =>
+  (Eq s, Uncons f s, Cons f s) =>
   ParserSyntax f s a ->
   Moore (,) (ParserSyntax f s a) (->) s (Maybe a)
 compileProcess _ =
@@ -98,7 +98,7 @@ compileProcess _ =
 -- [Nothing,Just ("a","b"),Just ("ab","")]
 compileProcessWithInput ::
   forall f s a.
-  (Eq s, Uncons f s) =>
+  (Eq s, Uncons f s, Cons f s) =>
   f ->
   ParserSyntax f s a ->
   Moore (,) (ParserSyntax f s a, f) (->) s (Maybe (a, f))

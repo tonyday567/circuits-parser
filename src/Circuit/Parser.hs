@@ -61,7 +61,7 @@
 -- These "aaa" "b"
 --
 -- >>> runParserIdentity (char 'a' *> char 'b') "ab"
--- This 'b'
+-- These 'b' ""
 --
 -- >>> runParserIdentity (char 'a' *> char 'b') "a"
 -- That "a"
@@ -75,8 +75,9 @@ module Circuit.Parser
   ( -- * Result type
     These (..),
 
-    -- * Stream coalgebra
+    -- * Stream coalgebra and empty construction
     Uncons (..),
+    Cons (..),
 
     -- * Parser syntax
     Parser (..),
@@ -141,8 +142,8 @@ module Circuit.Parser
 where
 
 import Circuit.Category (K (..))
-import Circuit.Parser.Stream (These (..), Uncons (..))
 import Circuit.Channel (Step (..))
+import Circuit.Parser.Stream (Cons (..), These (..), Uncons (..))
 import Control.Applicative (Alternative (empty, (<|>)))
 import Control.Monad (MonadPlus, void)
 import Data.Bifunctor (first)
@@ -166,8 +167,8 @@ newtype Parser m f s a = Parser
   }
 
 -- | The stream leftover after a parse result: the new thread state.
-leftoverOf :: forall f s a. (Uncons f s) => These a f -> f
-leftoverOf (This _) = nil @f @s
+leftoverOf :: forall f s a. (Cons f s) => These a f -> f
+leftoverOf (This _) = consNil @f @s
 leftoverOf (That f) = f
 leftoverOf (These _ f) = f
 
@@ -206,13 +207,13 @@ asEither (These a _) = Right a
 asEither (That f) = Left f
 
 -- | Consume and return the next element, or 'That' if the stream is empty.
-next :: forall m f s. (Monad m, Uncons f s) => Parser m f s s
+next :: forall m f s. (Monad m, Uncons f s, Cons f s) => Parser m f s s
 next = Parser $ Step $ K $ \(f, ()) ->
   let r = uncons @f @s f
    in pure (leftoverOf @f @s r, r)
 
 -- | Alias for 'next'.
-anyToken :: forall m f s. (Monad m, Uncons f s) => Parser m f s s
+anyToken :: forall m f s. (Monad m, Uncons f s, Cons f s) => Parser m f s s
 anyToken = next
 
 -- | Apply a predicate to the result of 'uncons'.
@@ -224,7 +225,7 @@ guardThese p def =
     (\a b -> bool (That def) (These a b) (p a))
 
 -- | Consume one element if it satisfies the predicate.
-satisfy :: forall m f s. (Monad m, Uncons f s) => (s -> Bool) -> Parser m f s s
+satisfy :: forall m f s. (Monad m, Uncons f s, Cons f s) => (s -> Bool) -> Parser m f s s
 satisfy p = Parser $ Step $ K $ \(f, ()) ->
   let r = guardThese p f (uncons @f @s f)
    in pure (leftoverOf @f @s r, r)
@@ -239,22 +240,22 @@ guardResult p def =
     (\a b -> bool (That def) (These a b) (p a))
 
 -- | Keep only successes matching the predicate.
-filterP :: forall m f s a. (Monad m, Uncons f s) => Parser m f s a -> (a -> Bool) -> Parser m f s a
+filterP :: forall m f s a. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> (a -> Bool) -> Parser m f s a
 filterP (Parser p) f = Parser $ Step $ K $ \(s, ()) -> do
   (_, r) <- runK (step p) (s, ())
   let r' = guardResult f s r
   pure (leftoverOf @f @s r', r')
 
 -- | Match a specific element.
-char :: forall m f s. (Monad m, Uncons f s, Eq s) => s -> Parser m f s s
+char :: forall m f s. (Monad m, Uncons f s, Cons f s, Eq s) => s -> Parser m f s s
 char c = satisfy (== c)
 
 -- | Match a sequence of elements.
-string :: forall m f s. (Monad m, Uncons f s, Eq s) => [s] -> Parser m f s [s]
+string :: forall m f s. (Monad m, Uncons f s, Cons f s, Eq s) => [s] -> Parser m f s [s]
 string = traverse char
 
 -- | Succeed only at the end of input.
-endOfInput :: forall m f s. (Monad m, Uncons f s) => Parser m f s ()
+endOfInput :: forall m f s. (Monad m, Uncons f s, Cons f s) => Parser m f s ()
 endOfInput = Parser $ Step $ K $ \(f, ()) ->
   let r = case uncons @f @s f of
         That _ -> These () f
@@ -266,7 +267,7 @@ instance (Monad m) => Functor (Parser m f s) where
     (f', r) <- runK (step p) (f, ())
     pure (f', first g r)
 
-instance (Monad m, Uncons f s) => Applicative (Parser m f s) where
+instance (Monad m, Uncons f s, Cons f s) => Applicative (Parser m f s) where
   pure a = Parser $ Step $ K $ \(f, ()) -> pure (f, These a f)
 
   Parser pf <*> Parser pa = Parser $ Step $ K $ \(s, ()) ->
@@ -279,18 +280,18 @@ instance (Monad m, Uncons f s) => Applicative (Parser m f s) where
           (_, r1) <- runK (step pf) (s, ())
           case r1 of
             That _ -> pure (s, That s)
-            This g -> app g (nil @f @s)
+            This g -> app g (consNil @f @s)
             These g s1' -> app g s1'
 
-instance (Monad m, Uncons f s) => Monad (Parser m f s) where
+instance (Monad m, Uncons f s, Cons f s) => Monad (Parser m f s) where
   Parser m >>= k = Parser $ Step $ K $ \(s, ()) -> do
     (s1, r1) <- runK (step m) (s, ())
     case r1 of
       That _ -> pure (s1, That s1)
-      This a -> runK (step (unParser (k a))) (nil @f @s, ())
+      This a -> runK (step (unParser (k a))) (consNil @f @s, ())
       These a s1' -> runK (step (unParser (k a))) (s1', ())
 
-instance (Monad m, Uncons f s) => Alternative (Parser m f s) where
+instance (Monad m, Uncons f s, Cons f s) => Alternative (Parser m f s) where
   empty = Parser $ Step $ K $ \(f, ()) -> pure (f, That f)
 
   Parser p1 <|> Parser p2 = Parser $ Step $ K $ \(s, ()) -> do
@@ -299,18 +300,18 @@ instance (Monad m, Uncons f s) => Alternative (Parser m f s) where
       That _ -> runK (step p2) (s1, ())
       _ -> pure (s1, r1)
 
-instance (Monad m, Uncons f s) => MonadPlus (Parser m f s)
+instance (Monad m, Uncons f s, Cons f s) => MonadPlus (Parser m f s)
 
 -- | Zero or more repetitions.
-many :: forall m f s a. (Monad m, Uncons f s) => Parser m f s a -> Parser m f s [a]
+many :: forall m f s a. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> Parser m f s [a]
 many p = some p <|> pure []
 
 -- | One or more repetitions.
-some :: forall m f s a. (Monad m, Uncons f s) => Parser m f s a -> Parser m f s [a]
+some :: forall m f s a. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> Parser m f s [a]
 some p = (:) <$> p <*> many p
 
 -- | ASCII-only version of satisfy.
-satisfyAscii :: forall m f. (Monad m, Uncons f Char) => (Char -> Bool) -> Parser m f Char Char
+satisfyAscii :: forall m f. (Monad m, Uncons f Char, Cons f Char) => (Char -> Bool) -> Parser m f Char Char
 satisfyAscii p = satisfy (\c -> isAscii c && p c)
 
 -- | Skip zero or more elements matching the predicate.
@@ -323,7 +324,7 @@ satisfyAscii p = satisfy (\c -> isAscii c && p c)
 --
 -- >>> runParserIdentity (skipWhile (== 'a')) "b"
 -- These () "b"
-skipWhile :: forall m f s. (Monad m, Uncons f s) => (s -> Bool) -> Parser m f s ()
+skipWhile :: forall m f s. (Monad m, Uncons f s, Cons f s) => (s -> Bool) -> Parser m f s ()
 skipWhile p = Parser $ Step $ K $ \(s, ()) ->
   let r = go s
    in pure (leftoverOf @f @s r, r)
@@ -331,46 +332,46 @@ skipWhile p = Parser $ Step $ K $ \(s, ()) ->
     go s0 = case uncons @f @s s0 of
       That _ -> These () s0
       This x
-        | p x -> These () (nil @f @s)
+        | p x -> These () (consNil @f @s)
         | otherwise -> These () s0
       These x s'
         | p x -> go s'
         | otherwise -> These () s0
 
 -- | Consume all remaining input as the value.
-takeRest :: forall m f s. (Monad m, Uncons f s) => Parser m f s f
+takeRest :: forall m f s. (Monad m, Uncons f s, Cons f s) => Parser m f s f
 takeRest = Parser $ Step $ K $ \(s, ()) ->
-  let r = These s (nil @f @s)
+  let r = These s (consNil @f @s)
    in pure (leftoverOf @f @s r, r)
 
 -- | Zero or one repetition.
-optional :: forall m f s a. (Monad m, Uncons f s) => Parser m f s a -> Parser m f s (Maybe a)
+optional :: forall m f s a. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> Parser m f s (Maybe a)
 optional p = (Just <$> p) <|> pure Nothing
 
 -- | Skip zero or more repetitions.
-skipMany :: forall m f s a. (Monad m, Uncons f s) => Parser m f s a -> Parser m f s ()
+skipMany :: forall m f s a. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> Parser m f s ()
 skipMany p = void (many p)
 
 -- | Parse exactly @n@ occurrences of the given parser.
-count :: forall m f s a. (Monad m, Uncons f s) => Int -> Parser m f s a -> Parser m f s [a]
+count :: forall m f s a. (Monad m, Uncons f s, Cons f s) => Int -> Parser m f s a -> Parser m f s [a]
 count n p
   | n <= 0 = pure []
   | otherwise = (:) <$> p <*> count (n - 1) p
 
 -- | Parse zero or more occurrences separated by a separator.
 -- The separator is discarded.
-sepBy :: forall m f s a b. (Monad m, Uncons f s) => Parser m f s a -> Parser m f s b -> Parser m f s [a]
+sepBy :: forall m f s a b. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> Parser m f s b -> Parser m f s [a]
 sepBy p sep = sepBy1 p sep <|> pure []
 
 -- | Parse one or more occurrences separated by a separator.
 -- The separator is discarded. /Trailing separators are rejected/: after a
 -- separator, the element parser must succeed. Use 'try' on the separator
 -- yourself only if you genuinely want to allow trailing separators.
-sepBy1 :: forall m f s a b. (Monad m, Uncons f s) => Parser m f s a -> Parser m f s b -> Parser m f s [a]
+sepBy1 :: forall m f s a b. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> Parser m f s b -> Parser m f s [a]
 sepBy1 p sep = p >>= \x -> many (sep >> p) >>= \xs -> pure (x : xs)
 
 -- | Right-fold chain combinator.
-chainr :: forall m f s a b. (Monad m, Uncons f s) => (a -> b -> b) -> Parser m f s a -> Parser m f s b -> Parser m f s b
+chainr :: forall m f s a b. (Monad m, Uncons f s, Cons f s) => (a -> b -> b) -> Parser m f s a -> Parser m f s b -> Parser m f s b
 chainr f p z = go
   where
     go = (f <$> p <*> go) <|> z
@@ -381,7 +382,7 @@ chainr f p z = go
 -- consumes input before failing would otherwise hand the next alternative a
 -- partially-consumed stream. Wrap the composite in 'try' when that is
 -- possible.
-try :: forall m f s a. (Monad m, Uncons f s) => Parser m f s a -> Parser m f s a
+try :: forall m f s a. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> Parser m f s a
 try (Parser p) = Parser $ Step $ K $ \(s, ()) -> do
   (_, r) <- runK (step p) (s, ())
   pure $ case r of
@@ -389,11 +390,11 @@ try (Parser p) = Parser $ Step $ K $ \(s, ()) -> do
     result -> (leftoverOf @f @s result, result)
 
 -- | Try a parser with a fallback continuation.
-withOption :: forall m f s a b. (Monad m, Uncons f s) => Parser m f s a -> (a -> Parser m f s b) -> Parser m f s b -> Parser m f s b
+withOption :: forall m f s a b. (Monad m, Uncons f s, Cons f s) => Parser m f s a -> (a -> Parser m f s b) -> Parser m f s b -> Parser m f s b
 withOption p f def = (p >>= f) <|> def
 
 -- | Match a newline character or succeed at end of input.
-lineEnd :: forall m f. (Monad m, Uncons f Char) => Parser m f Char Char
+lineEnd :: forall m f. (Monad m, Uncons f Char, Cons f Char) => Parser m f Char Char
 lineEnd = char '\n' <|> (endOfInput $> ' ')
 
 -- | Capture the matched 'ByteString' prefix of a successful parse.
@@ -416,7 +417,7 @@ bs p = fst <$> capturedBS p
 -- | Capture a (possibly empty) span of elements satisfying the predicate.
 -- The result is the list of captured elements; for zero-copy capture of a
 -- 'ByteString' span, prefer 'bs' with 'skipWhile'.
-span :: forall m f s. (Monad m, Uncons f s) => (s -> Bool) -> Parser m f s [s]
+span :: forall m f s. (Monad m, Uncons f s, Cons f s) => (s -> Bool) -> Parser m f s [s]
 span p = Parser $ Step $ K $ \(s, ()) ->
   let r = go [] s
    in pure (leftoverOf @f @s r, r)
@@ -424,7 +425,7 @@ span p = Parser $ Step $ K $ \(s, ()) ->
     go acc s0 = case uncons @f @s s0 of
       That _ -> These (reverse acc) s0
       This x
-        | p x -> These (reverse (x : acc)) (nil @f @s)
+        | p x -> These (reverse (x : acc)) (consNil @f @s)
         | otherwise -> These (reverse acc) s0
       These x s'
         | p x -> go (x : acc) s'
@@ -432,12 +433,12 @@ span p = Parser $ Step $ K $ \(s, ()) ->
 
 -- | Capture a non-empty span of elements satisfying the predicate. Fails if
 -- the next element does not satisfy the predicate.
-span1 :: forall m f s. (Monad m, Uncons f s) => (s -> Bool) -> Parser m f s [s]
+span1 :: forall m f s. (Monad m, Uncons f s, Cons f s) => (s -> Bool) -> Parser m f s [s]
 span1 p = Parser $ Step $ K $ \(s, ()) ->
   let r = case uncons @f @s s of
         That _ -> That s
         This x
-          | p x -> These [x] (nil @f @s)
+          | p x -> These [x] (consNil @f @s)
           | otherwise -> That s
         These x s'
           | p x -> go [x] s'
@@ -447,7 +448,7 @@ span1 p = Parser $ Step $ K $ \(s, ()) ->
     go acc s0 = case uncons @f @s s0 of
       That _ -> These (reverse acc) s0
       This x
-        | p x -> These (reverse (x : acc)) (nil @f @s)
+        | p x -> These (reverse (x : acc)) (consNil @f @s)
         | otherwise -> These (reverse acc) s0
       These x s'
         | p x -> go (x : acc) s'
@@ -455,7 +456,7 @@ span1 p = Parser $ Step $ K $ \(s, ()) ->
 
 -- | Return the next element without consuming the stream. Fails at end of
 -- input.
-peek :: forall m f s. (Monad m, Uncons f s) => Parser m f s s
+peek :: forall m f s. (Monad m, Uncons f s, Cons f s) => Parser m f s s
 peek = Parser $ Step $ K $ \(s, ()) ->
   let r = case uncons @f @s s of
         That _ -> That s
