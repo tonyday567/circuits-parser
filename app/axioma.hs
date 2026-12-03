@@ -297,26 +297,32 @@ framingTime =
 stored :: Stored
 stored =
   Stamped
-    (framingTime, 42)
-    (Post "kimi" ["yin", "stack-org"] [3, 5] "hello \nworld ♪")
+    framingTime
+    (Post 42 ["kimi"] ["yin", "stack-org"] [3, 5] "hello \nworld ♪")
 
 plainStored :: Stored
 plainStored =
   Stamped
-    (framingTime, 7)
-    (Post "a" ["b"] [2] "body")
+    framingTime
+    (Post 7 ["a"] ["b"] [2] "body")
 
 discardStored :: Stored
 discardStored =
   Stamped
-    (framingTime, 7)
-    (Post "a" [] [2] "body")
+    framingTime
+    (Post 7 ["a"] [] [2] "body")
+
+anonymousStored :: Stored
+anonymousStored =
+  Stamped
+    framingTime
+    (Post 7 [] ["b"] [2] "body")
 
 secondStored :: Stored
 secondStored =
   Stamped
-    (framingTime, 43)
-    (Post "yin" ["kimi"] [] "next")
+    framingTime
+    (Post 43 ["yin"] ["kimi"] [] "next")
 
 -- | The August fleet log's single malformed row, verbatim
 -- (@~/.config/free-agent-bus/log.jsonl@, line 269): a null id and a
@@ -382,6 +388,11 @@ framingCases =
   concat
     [ check "framing stamped roundtrip" (Right stored) (decodeRow (encodeRow stored)),
       check "framing plain roundtrip" (Right plainStored) (decodeRow (encodeRow plainStored)),
+      check "framing anonymous authors roundtrip" (Right anonymousStored) (decodeRow (encodeRow anonymousStored)),
+      check
+        "framing legacy singleton author and thread decode"
+        (Right plainStored)
+        (decodeRow (objectRow (("from", JString "a") : ("thread", JArray (V.fromList [JNumber 2])) : filter ((`notElem` ["from", "edge"]) . fst) plainFields))),
       check
         "framing empty recipient normalises"
         (Right discardStored)
@@ -420,11 +431,11 @@ framingCases =
         (Right [stored, secondStored])
         (decodeLog ("\n" <> encodeRow stored <> "\n \t\n" <> encodeRow secondStored)),
       rejectAt "framing mixed recipients" 1 0 (changedRow "to" (JArray (V.fromList [JString "yin", JNumber 0, JString "dropped"]))),
-      rejectAt "framing mixed parents" 1 0 (changedRow "thread" (JArray (V.fromList [JNumber 3, JString "discarded"]))),
-      rejectAt "framing negative parent" 1 0 (changedRow "thread" (JArray (V.fromList [JNumber (-1)]))),
-      rejectAt "framing fractional parent" 1 0 (changedRow "thread" (JArray (V.fromList [JNumber 1.5]))),
+      rejectAt "framing mixed parents" 1 0 (changedRow "edge" (JArray (V.fromList [JNumber 3, JString "discarded"]))),
+      rejectAt "framing negative parent" 1 0 (changedRow "edge" (JArray (V.fromList [JNumber (-1)]))),
+      rejectAt "framing fractional parent" 1 0 (changedRow "edge" (JArray (V.fromList [JNumber 1.5]))),
       rejectAt "framing negative id" 1 0 (changedRow "id" (JNumber (-1))),
-      rejectRow "framing null id row error triple" (RowError 1 0 "id/thread: expected number") (changedRow "id" JNull),
+      rejectRow "framing null id row error triple" (RowError 1 0 "id/edge: expected number") (changedRow "id" JNull),
       rejectAt "framing fractional id" 1 0 (changedRow "id" (JNumber 42.5)),
       rejectAt "framing sender type" 1 0 (changedRow "from" (JBool True)),
       rejectAt "framing empty sender" 1 0 (changedRow "from" (JString "")),
@@ -432,7 +443,7 @@ framingCases =
       rejectAt "framing malformed timestamp" 1 0 (changedRow "ts" (JString "not-a-time")),
       check "framing legacy channel is ignored as an unknown field" (Right stored) (decodeRow (changedRow "channel" (JBool False))),
       rejectAt "framing recipients type" 1 0 (changedRow "to" (JString "yin")),
-      rejectAt "framing parents type" 1 0 (changedRow "thread" (JObject [])),
+      rejectAt "framing parents type" 1 0 (changedRow "edge" (JObject [])),
       rejectAt "framing body type" 1 0 (changedRow "body" (JNumber 1)),
       rejectAt "framing missing recipients" 1 0 (objectRow (filter ((/= "to") . fst) storedFields)),
       rejectAt "framing missing id" 1 0 (objectRow (filter ((/= "id") . fst) storedFields)),

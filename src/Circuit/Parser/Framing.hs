@@ -2,9 +2,11 @@
 
 -- | Concrete JSON and JSONL framing for text posts.
 --
--- A stored row carries @id@, @ts@, @from@, @to@, @thread@ and @body@.
+-- A stored row carries @id@, @ts@, @from@, @to@, @edge@ and @body@.
 -- Timestamps use second-precision UTC in @%Y-%m-%dT%H:%M:%S@ form. Unknown
--- fields are ignored. Senders are nonempty. The legacy discard audience @[""]@
+-- fields are ignored. Authors are a possibly empty list of nonempty names;
+-- legacy singleton string authors and @thread@ are accepted on decode. The
+-- legacy discard audience @[""]@
 -- decodes as @[]@,
 -- and this module is the sole implementation of that convention: a row whose
 -- audience is @[""]@ delivers nowhere, including to a subscriber itself named
@@ -42,7 +44,7 @@ where
 
 import Circuit.Parser.Json (Json (..), decodeJson, encodeJson)
 import Circuit.Parser.Json.Lexer qualified as Lexer
-import Circuit.Post (Post (..), PostId)
+import Circuit.Post (Post (..), Stamp (..))
 import Circuit.Shared (Stamped (..))
 import Data.ByteString qualified as B
 import Data.Maybe (catMaybes)
@@ -52,10 +54,11 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import Data.Time (UTCTime, defaultTimeLocale, formatTime, parseTimeM)
 import Data.Vector qualified as V
+import Numeric.Natural (Natural)
 import Prelude
 
--- | A text post with its UTC timestamp and absolute post id.
-type Stored = Stamped (UTCTime, PostId) (Post Text Text)
+-- | A text post with its UTC timestamp. Post identity lives in the post.
+type Stored = Stamped UTCTime (Post Text Text)
 
 -- | A malformed JSONL row.
 data RowError = RowError
@@ -67,27 +70,26 @@ data RowError = RowError
 
 -- | Encode a stamped post as a JSON object.
 encodeStored :: Stored -> Json
-encodeStored (Stamped (ts, i) (Post from' to' thread' body')) =
+encodeStored (Stamped ts (Post i from' to' edge' body')) =
   JObject
     [ ("id", number i),
       ("ts", JString (formatTimestamp ts)),
-      ("from", JString from'),
+      ("from", JArray (V.fromList (JString <$> from'))),
       ("to", JArray (V.fromList (JString <$> to'))),
-      ("thread", JArray (V.fromList (number <$> thread'))),
+      ("edge", JArray (V.fromList (number <$> edge'))),
       ("body", JString body')
     ]
 
 -- | Decode a stamped post from a JSON object.
 decodeStored :: Json -> Either Text Stored
-decodeStored (JObject fields) =
-  Stamped
-    <$> ((,) <$> (required "ts" fields >>= timestamp) <*> (required "id" fields >>= postId))
-    <*> ( Post
-            <$> (required "from" fields >>= sender)
-            <*> (normaliseAudience <$> arrayField "to" (text "to") fields)
-            <*> arrayField "thread" postId fields
-            <*> (required "body" fields >>= text "body")
-        )
+decodeStored (JObject fields) = do
+  ts <- required "ts" fields >>= timestamp
+  i <- required "id" fields >>= postStamp
+  authors <- authorsField fields
+  audience <- normaliseAudience <$> arrayField "to" (text "to") fields
+  provenance <- edgeField fields
+  content <- required "body" fields >>= text "body"
+  pure (Stamped ts (Post i authors audience provenance content))
 decodeStored _ = Left "stored post: expected object"
 
 -- | Encode one stamped JSONL row, without its line terminator.
@@ -172,15 +174,29 @@ normaliseAudience :: [Text] -> [Text]
 normaliseAudience [""] = []
 normaliseAudience audience = audience
 
-postId :: Json -> Either Text PostId
-postId (JNumber value) =
-  maybe (Left "id/thread: expected nonnegative integer") Right (naturalNumber value)
-postId _ = Left "id/thread: expected number"
+authorsField :: [(Text, Json)] -> Either Text [Text]
+authorsField fields =
+  required "from" fields >>= \case
+    JArray items -> traverse sender (V.toList items)
+    value@(JString _) -> pure <$> sender value
+    _ -> Left "from: expected string or array"
 
-number :: PostId -> Json
-number = JNumber . fromIntegral
+edgeField :: [(Text, Json)] -> Either Text [Stamp]
+edgeField fields =
+  case values "edge" fields of
+    [] -> arrayField "thread" postStamp fields
+    [_] -> arrayField "edge" postStamp fields
+    _ -> Left "edge: duplicate"
 
-naturalNumber :: Scientific -> Maybe PostId
+postStamp :: Json -> Either Text Stamp
+postStamp (JNumber value) =
+  maybe (Left "id/edge: expected nonnegative integer") (Right . Stamp) (naturalNumber value)
+postStamp _ = Left "id/edge: expected number"
+
+number :: Stamp -> Json
+number (Stamp i) = JNumber (fromIntegral i)
+
+naturalNumber :: Scientific -> Maybe Natural
 naturalNumber value
   | c < 0 = Nothing
   | e >= 0 = Just (fromInteger (c * 10 ^ e))
