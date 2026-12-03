@@ -2,10 +2,16 @@
 
 ## unreleased
 
+- `Circuit.Parser.ProcessCompiler.compileProcess` is now the visible
+  external-tape Moore channel itself; supply the original parser once as the
+  `scanM`/`foldM` seed. Removed `compileProcessWithInput` and its independent
+  captured/scanned input sources. Whole-stream results, backtracking, and
+  leftovers remain with `runParserSyntax`/`runParser`.
 - Added `Circuit.Parser.Framing`: strict JSON/JSONL framing for stamped text
   posts (`Stored`, `encodeStored`/`decodeStored`, `encodeRow`/`decodeRow`,
   `encodeLog`/`decodeLog`). Logs stay oldest-first and a malformed row is
-  rejected with its row number, offset and reason rather than dropped.
+  rejected with its row number, offset and reason rather than dropped. Rows
+  carry sender, audience, ancestry, and body without a separate channel field.
 - Added `span`, `span1`, and `peek` to `Circuit.Parser`.
 - `sepBy1` now commits: a trailing separator is a parse failure rather than
   being silently swallowed. Use `try` around the separator if you genuinely

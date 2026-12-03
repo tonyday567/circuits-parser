@@ -11,14 +11,14 @@
 -- Exits nonzero on the first category with any failure, listing them all.
 module Main (main) where
 
-import Circuit.Channel (scanM)
+import Circuit.Channel (foldM, scanM)
 import Circuit.Parser (These (..))
 import Circuit.Parser.Csv (Csv (..), decodeCsv)
 import Circuit.Parser.Csv.Lexer (CsvToken (..), runCsvLexerBS)
 import Circuit.Parser.Framing
 import Circuit.Parser.Json
-import Circuit.Parser.ProcessCompiler (compileProcessWithInput)
-import Circuit.Parser.Syntax (ParserSyntax, runParserSyntaxIdentity, stringS)
+import Circuit.Parser.ProcessCompiler (compileProcess)
+import Circuit.Parser.Syntax (ParserSyntax, charS, manyS, runParserSyntaxIdentity, stringS, tryS)
 import Circuit.Post (Post (..), deliversTo)
 import Circuit.Shared (Stamped (..))
 import Control.Applicative ((<|>))
@@ -50,7 +50,7 @@ check name expected actual
   | expected == actual = []
   | otherwise = [name ++ ": expected " ++ show expected ++ ", got " ++ show actual]
 
--- * process compiler input contract
+-- * process compiler execution contracts
 
 processSyntax :: ParserSyntax String Char String
 processSyntax = stringS "ab" <|> stringS "a"
@@ -69,23 +69,71 @@ lastSuccess = foldl step Nothing
 processCases :: [String]
 processCases =
   let input = "ab!"
-      outputs = scanM (processSyntax, input) (compileProcessWithInput input processSyntax)
-      -- The scanned "aX" disagrees with captured "ab!" at its second token.
-      -- The first leftover must nevertheless be the captured suffix "b!":
-      -- that is the documented authoritative stream.
-      divergent = outputs "aX"
-      -- On the matching tape, the last successful prefix is the same result
-      -- and suffix as the corresponding whole-stream syntax run.
-      wholeInput = wholeInputResult (runParserSyntaxIdentity processSyntax input)
-      matching = lastSuccess (outputs input)
-   in check
-        "process compiler divergent tape keeps captured leftover"
-        [Nothing, Just ("a", "b!"), Nothing]
-        divergent
-        ++ check
-          "process compiler matching tape equals whole-input syntax parse"
-          wholeInput
-          matching
+      prefixes = scanM processSyntax compileProcess input
+      wholeInput = runParserSyntaxIdentity processSyntax input
+      repeated = manyS (charS 'a') :: ParserSyntax String Char String
+      backtracking =
+        (tryS (charS 'a' *> charS 'b') <|> charS 'a') ::
+          ParserSyntax String Char Char
+      byteInput = "a" :: B.ByteString
+   in concat
+        [ check
+            "process compiler prefixes continue after success and retain final failure"
+            [Nothing, Just "a", Just "ab", Nothing]
+            prefixes,
+          check
+            "process compiler fold observes final-prefix failure, not last success"
+            Nothing
+            (foldM processSyntax compileProcess input),
+          check
+            "process compiler empty tape emits only the nonnullable observation"
+            [Nothing]
+            (scanM processSyntax compileProcess ""),
+          check
+            "process compiler matching tape agrees on the whole-parse value"
+            (fst <$> wholeInputResult wholeInput)
+            (lastSuccess prefixes),
+          check
+            "whole stream matching input returns result and leftover"
+            (Just ("ab", "!"))
+            (wholeInputResult wholeInput),
+          check
+            "whole stream empty nonnullable input fails intact"
+            (That "")
+            (runParserSyntaxIdentity processSyntax ""),
+          check
+            "process compiler repetition observes every prefix"
+            [Just "", Just "a", Just "aa", Just "aaa", Nothing]
+            (scanM repeated compileProcess "aaab"),
+          check
+            "process compiler empty nullable repetition succeeds once"
+            [Just ""]
+            (scanM repeated compileProcess ""),
+          check
+            "whole stream repetition returns repeated value and leftover"
+            (These "aaa" "b")
+            (runParserSyntaxIdentity repeated "aaab"),
+          check
+            "whole stream empty nullable repetition succeeds with empty leftover"
+            (These "" "")
+            (runParserSyntaxIdentity repeated ""),
+          check
+            "whole stream try backtracks to the original stream"
+            (These 'a' "c")
+            (runParserSyntaxIdentity backtracking "ac"),
+          check
+            "process compiler derivative preserves the backtracking prefix result"
+            [Nothing, Just 'a', Nothing]
+            (scanM backtracking compileProcess "ac"),
+          check
+            "whole stream singleton list uses token and empty remainder"
+            (These 'a' "")
+            (runParserSyntaxIdentity (charS 'a') ("a" :: String)),
+          check
+            "whole stream singleton ByteString announces the final token"
+            (This 'a')
+            (runParserSyntaxIdentity (charS 'a') byteInput)
+        ]
 
 dec :: B.ByteString -> Either String Json
 dec = decodeJson
@@ -250,25 +298,25 @@ stored :: Stored
 stored =
   Stamped
     (framingTime, 42)
-    (Post "kimi" (Just "bus") ["yin", "stack-org"] [3, 5] "hello \nworld ♪")
+    (Post "kimi" ["yin", "stack-org"] [3, 5] "hello \nworld ♪")
 
 plainStored :: Stored
 plainStored =
   Stamped
     (framingTime, 7)
-    (Post "a" Nothing ["b"] [2] "body")
+    (Post "a" ["b"] [2] "body")
 
 discardStored :: Stored
 discardStored =
   Stamped
     (framingTime, 7)
-    (Post "a" Nothing [] [2] "body")
+    (Post "a" [] [2] "body")
 
 secondStored :: Stored
 secondStored =
   Stamped
     (framingTime, 43)
-    (Post "yin" Nothing ["kimi"] [] "next")
+    (Post "yin" ["kimi"] [] "next")
 
 -- | The August fleet log's single malformed row, verbatim
 -- (@~/.config/free-agent-bus/log.jsonl@, line 269): a null id and a
@@ -333,7 +381,7 @@ framingCases :: [String]
 framingCases =
   concat
     [ check "framing stamped roundtrip" (Right stored) (decodeRow (encodeRow stored)),
-      check "framing plain channel roundtrip" (Right plainStored) (decodeRow (encodeRow plainStored)),
+      check "framing plain roundtrip" (Right plainStored) (decodeRow (encodeRow plainStored)),
       check
         "framing empty recipient normalises"
         (Right discardStored)
@@ -362,11 +410,6 @@ framingCases =
         "framing named recipient delivers"
         (Right True)
         (fmap (\stored' -> deliversTo (stamped stored') ["b"]) (decodeRow (encodeRow plainStored))),
-      case encodeStored plainStored of
-        JObject fields ->
-          let withoutChannel = filter ((/= "channel") . fst) fields
-           in check "framing absent legacy channel" (Right plainStored) (decodeRow (objectRow withoutChannel))
-        _ -> ["framing absent legacy channel: non-object"],
       check "framing integral decimal id" (Right stored) (decodeRow (changedRow "id" (JNumber 42.0))),
       check
         "framing oldest-first encoding"
@@ -387,7 +430,7 @@ framingCases =
       rejectAt "framing empty sender" 1 0 (changedRow "from" (JString "")),
       rejectAt "framing timestamp type" 1 0 (changedRow "ts" (JNumber 0)),
       rejectAt "framing malformed timestamp" 1 0 (changedRow "ts" (JString "not-a-time")),
-      rejectAt "framing channel type" 1 0 (changedRow "channel" (JBool False)),
+      check "framing legacy channel is ignored as an unknown field" (Right stored) (decodeRow (changedRow "channel" (JBool False))),
       rejectAt "framing recipients type" 1 0 (changedRow "to" (JString "yin")),
       rejectAt "framing parents type" 1 0 (changedRow "thread" (JObject [])),
       rejectAt "framing body type" 1 0 (changedRow "body" (JNumber 1)),

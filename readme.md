@@ -1,8 +1,8 @@
 <p align="center"><strong>⟴ circuits-parser</strong></p>
 
-Parser combinators for the circuits ecosystem. A `Parser` is a circuit whose base arrow decomposes a stream one element at a time. Both the primitive that peels a stream (`uncons`) and the composite that runs a parse (`runParser`) are `These`-coalgebras on the stream type `f`. That single sentence is the whole design.
+Parser combinators for the circuits ecosystem. A `Parser` is a fused `Step` whose channel is the stream being parsed. Primitive peels and composite parses share the `These` result boundary, with successful values, failure streams, and leftovers kept explicit.
 
-The stream coalgebra (`These`, `Uncons`) lives in `Circuit.Stream`; `Circuit.Parser` re-exports it and layers the traced-monoidal parser syntax on top.
+The neutral stream interfaces (`These`, `Uncons`, `Cons`, and `Snoc`) live in `Circuit.Uncons`; `Circuit.Parser.Stream` re-exports them and supplies the `ByteString` and `Text` instances.
 
 ## the shape
 
@@ -43,84 +43,84 @@ The three constructors are forced by the functor, not chosen:
 
 `These` fuses termination into the productive step: `This x` announces "this was the last one" *at* extraction — one observation, maximally informative per peel. That is what "defined by how it is deconstructed" buys. `Maybe` is the inductive recipe (μ, base functor `ListF`); `These` is the coinductive recipe (ν). You would never build a stream on `1 + s × X`, and you should not build `uncons` on it either.
 
-The corollary is a rule for instances: **inhabit `This`.** A nil-check that returns `That` for the last element and leans on a separate emptiness guard is the inductive base case smuggled back in — induction against a coinductive carrier. Category error, not a style nit.
+The contract permits `This` when the representation can expose the final-token boundary; it does not require every stream to do so. `That` alone still provides the empty observation, while `These` can carry a token with an empty remainder.
 
-The final element is announced at extraction rather than a peel late:
+Lists defer the final announcement to the next observation, so a singleton is still `These x []`:
 
 ```haskell
 instance Uncons [a] a where
-  uncons []       = That []      -- nil
-  uncons [x]      = This x       -- final element, announced at extraction
-  uncons (x : xs) = These x xs   -- cons
+  uncons []       = That []
+  uncons (x : xs) = These x xs
 ```
 
-For strict, measured streams (`ByteString`, `Text`) the end is known in O(1), so `This` is free and honest — each instance reuses the stream's own `uncons` plus an O(1) `null` on the remainder (never a length measurement; `Text` length is O(n)). For a lazy `[a]`, distinguishing `[x]` from `x : xs` forces one cell of look-ahead — laziness presenting its bill exactly where the stream is lazy. An **infinite** list therefore never fires `This`, which is correct: `ν(These s)` declines to announce an end that does not exist.
+For strict, measured streams (`ByteString`, `Text`) the end is known in O(1), so their instances use `This x` when the remainder is empty. `This` therefore announces a final token only where the representation exposes that boundary; it is not a uniform list guarantee. Construction and emptiness belong to `Cons` or `Snoc`, not to `Uncons`.
 
-`This` originates at the coalgebra: the atoms (`satisfy`, `anyToken`, `satisfyAscii`) give it a home by matching the final element as `This s`. `pure` does not inspect the stream; an exact match therefore leaves an empty remainder as `These a mempty` rather than forcing a final `This` inside the parser. Boundary extractors (`runParserMaybe`, `runParserError`, and the markup runners) can collapse an empty remainder to `This` if they choose, but `runParser` itself stays raw. `endOfInput` remains just "`uncons` returned `That`" — no `HasLength`, and it works for `Text`, which carries no length instance.
+## parser execution
 
-## the parser is the same shape
+Whole-stream parsing is one fused step with the stream as its channel:
 
 ```haskell
-newtype Parser f s a = Parser { unParser :: FreeTrace Either (->) f (These a f) }
+newtype Parser m f s a = Parser
+  { unParser :: Step (,) (,) f f (K m) () (These a f)
+  }
 
-runParser :: Parser f s a -> f -> These a f
+runParser :: (Monad m) => Parser m f s a -> f -> m (These a f)
 ```
 
-`runParser p` has type `f -> These a f` — a `These a`-coalgebra step on `f`, the very same shape as `uncons`. This is not a coincidence dressed up as a theorem, nor a pun. Both are single-step decompositions of a coinductive process, so both land on `These`-over-`f` for the same reason, independently. Common cause, not one deriving the other.
+The initial stream is supplied once. `This a` is a final result, `These a rest` is a result with leftover, and `That rest` is failure with the stream available to an alternative. `try` restores the branch-start stream after a consumed failure. Effects and dependent binds stay in this whole-stream semantics.
 
-The base category of `Parser` is exactly the arrows `f -> These · f` — the coalgebra shape. `uncons` lives in that base category: `anyToken` is morally `Arr uncons`. The primitive decomposition and the composite parse are the **same species of arrow**, which is precisely what lets you build parsers by composing peels. A `Parser` is the free trace over `These`-coalgebra steps on `f`.
+`Circuit.Parser.Syntax` reifies the same operations as `ParserSyntax`. `runParserSyntax` interprets a tree into `Parser`, and `runParserSyntaxIdentity` directly returns its `These` result and leftover.
 
-## two tensors, two jobs
+`Circuit.Parser.ProcessCompiler` is the distinct tokenwise execution route. `compileProcess` is a visible Moore channel whose state is the current Brzozowski derivative:
 
-`Parser f s a = FreeTrace Either (->) f (These a f)` carries both tensors of the circuits core, each doing a distinct job:
+```haskell
+compileProcess ::
+  (Eq s, Uncons f s, Cons f s) =>
+  Moore (,) (ParserSyntax f s a) (->) s (Maybe a)
+```
 
-| tensor | axis | role in the parser |
-|--------|------|--------------------|
-| `These` | value / data | produced-element ⊗ remainder — the coinductive decomposition |
-| `Either` | control / feedback | `Left` feeds the intact stream back, `Right` commits — backtracking |
-
-So a parser is coalgebraic decomposition (`These`) threaded through a traced-monoidal control structure (`Either`). `uncons` is the atom of the first axis; the `Knot` inside `<|>` is the atom of the second — `Left s'` feeds the untouched stream back to the alternative, `Right` commits to a result.
+The runner supplies the original parser once as the seed and owns an external token tape: `scanM p compileProcess tokens` emits the empty-prefix observation followed by one observation per token, while `foldM p compileProcess tokens` observes only the final prefix. Neither reports a leftover stream. Whole-stream result-and-leftover execution remains with `runParserSyntax` and `runParser`; there is no second captured input tape.
 
 ## running
 
-`runParser` returns the raw `These`; the constructor tells you what happened. (All examples are verified doctest output.)
+`runParserIdentity` returns the raw `These`; the constructor tells you what happened.
 
 ```haskell
-runParser (char 'a') "abc"      -- These 'a' "bc"    consumed, more left
-runParser (char 'x') "abc"      -- That "abc"        no progress, stream intact
-runParser (string "abc") "abc"  -- These "abc" ""    consumed to the end
-runParser (string "abc") "abcd" -- These "abc" "d"   consumed, "d" left
-runParser endOfInput ""         -- This ()           uncons returned That
+runParserIdentity (char 'a') "abc"      -- These 'a' "bc"    consumed, more left
+runParserIdentity (char 'x') "abc"      -- That "abc"        no progress, stream intact
+runParserIdentity (string "abc") "abc"  -- These "abc" ""    consumed to the end
+runParserIdentity (string "abc") "abcd" -- These "abc" "d"   consumed, "d" left
+runParserIdentity endOfInput ""         -- These () ""       uncons returned That
 ```
 
-`string` does not special-case the final step; it is the `Uncons` instance that announces `This` when the last element is consumed. `pure` does not inspect the stream, so `runParser (many (char 'a')) "aaa"` is `These "aaa" ""` from the raw runner. Boundary extractors can collapse an empty remainder to `This` where finiteness belongs.
+The stream representation determines whether consuming its final token produces `This` immediately or `These` with an empty remainder. `pure` does not inspect the stream, so `runParserIdentity (many (char 'a')) "aaa"` is `These "aaa" ""` from the raw runner.
 
-- `This a`    — consumed everything, `a` is the final result (only from `Uncons` or an extractor).
-- `That f`    — no progress, stream returned intact (this is what `<|>` backtracks on).
-- `These a f` — consumed some, `a` with remainder `f`; an empty `f` means the input was exactly exhausted.
+- `This a`    — `a` is a final result with no remaining input.
+- `That f`    — failure carries `f` into the next alternative; use `try` when a composite that may consume input must restore its branch-start stream.
+- `These a f` — `a` with remainder `f`; an empty `f` means the input was exhausted.
 
 Extractors specialise the raw result at the point of consumption:
 
 ```haskell
-runParserMaybe :: (Uncons f s) => Parser f s a -> f -> Maybe a
-runParserError :: (Uncons f s) => Parser f s a -> f -> a
+runParserMaybe :: (Monad m) => Parser m f s a -> f -> m (Maybe a)
+runParserError :: (Monad m) => Parser m f s a -> f -> m a
 ```
 
 ### errors
 
 The combinator runner has no position channel — a failure is just 'That'
-with the intact stream, so boundary extractors report a flat failure. For
-positioned or structured errors, change the base monad: `StateT s
-(ExceptT e n)` carries offsets, `LogicT n` supports nondeterminism. The
-lexer layer (`Circuit.Parser.Lexer`, `Circuit.Parser.Json.Lexer`,
-`Circuit.Parser.Csv.Lexer`) keeps byte offsets and is the right place to
-report "unexpected X at offset Y".
+carrying the stream supplied to the next alternative, so boundary extractors
+report a flat failure. For positioned or structured errors, change the base
+monad: `StateT s (ExceptT e n)` carries offsets, `LogicT n` supports
+nondeterminism. The lexer layer (`Circuit.Parser.Lexer`,
+`Circuit.Parser.Json.Lexer`, `Circuit.Parser.Csv.Lexer`) keeps byte offsets and
+is the right place to report "unexpected X at offset Y".
 
 ## package map
 
 | layer | modules | role |
 |-------|---------|------|
-| **core** | `Circuit.Parser`, `.Lexer`, `.Token`, `.Primitives` | stream coalgebra + combinators + fast lexers |
+| **core** | `Circuit.Parser`, `.Syntax`, `.ProcessCompiler`, `.Lexer`, `.Token`, `.Primitives` | whole-stream parsing, derivative machines, and fast lexers |
 | **dialects** | `Circuit.Parser.Json*`, `Circuit.Parser.Csv*` | canonical domain parsers on the core — the worked examples of the coalgebra claim |
 | **specialty** | `Data.Markup*` (chart-svg) | HTML/XML-ish tokenize → gather → render |
 | **examples** | `examples/deck.md` | domain dialects (card/deck marks) — not library API |

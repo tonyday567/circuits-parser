@@ -2,10 +2,10 @@
 
 -- | Concrete JSON and JSONL framing for text posts.
 --
--- A stored row carries @id@, @ts@, @from@, @channel@, @to@, @thread@ and
--- @body@. Timestamps use second-precision UTC in @%Y-%m-%dT%H:%M:%S@ form.
--- An absent @channel@ decodes as 'Nothing'; unknown fields are ignored.
--- Senders are nonempty. The legacy discard audience @[""]@ decodes as @[]@,
+-- A stored row carries @id@, @ts@, @from@, @to@, @thread@ and @body@.
+-- Timestamps use second-precision UTC in @%Y-%m-%dT%H:%M:%S@ form. Unknown
+-- fields are ignored. Senders are nonempty. The legacy discard audience @[""]@
+-- decodes as @[]@,
 -- and this module is the sole implementation of that convention: a row whose
 -- audience is @[""]@ delivers nowhere, including to a subscriber itself named
 -- @""@, which 'Circuit.Post.deliversTo' would otherwise match.
@@ -67,12 +67,11 @@ data RowError = RowError
 
 -- | Encode a stamped post as a JSON object.
 encodeStored :: Stored -> Json
-encodeStored (Stamped (ts, i) (Post from' channel' to' thread' body')) =
+encodeStored (Stamped (ts, i) (Post from' to' thread' body')) =
   JObject
     [ ("id", number i),
       ("ts", JString (formatTimestamp ts)),
       ("from", JString from'),
-      ("channel", maybe JNull JString channel'),
       ("to", JArray (V.fromList (JString <$> to'))),
       ("thread", JArray (V.fromList (number <$> thread'))),
       ("body", JString body')
@@ -85,7 +84,6 @@ decodeStored (JObject fields) =
     <$> ((,) <$> (required "ts" fields >>= timestamp) <*> (required "id" fields >>= postId))
     <*> ( Post
             <$> (required "from" fields >>= sender)
-            <*> optionalChannel fields
             <*> (normaliseAudience <$> arrayField "to" (text "to") fields)
             <*> arrayField "thread" postId fields
             <*> (required "body" fields >>= text "body")
@@ -152,15 +150,6 @@ required key fields =
 
 values :: Text -> [(Text, Json)] -> [Json]
 values key fields = [value | (key', value) <- fields, key == key']
-
-optionalChannel :: [(Text, Json)] -> Either Text (Maybe Text)
-optionalChannel fields =
-  case values "channel" fields of
-    [] -> Right Nothing
-    [JNull] -> Right Nothing
-    [JString value] -> Right (Just value)
-    [_] -> Left "channel: expected string or null"
-    _ -> Left "channel: duplicate"
 
 arrayField :: Text -> (Json -> Either Text a) -> [(Text, Json)] -> Either Text [a]
 arrayField key decode fields =
