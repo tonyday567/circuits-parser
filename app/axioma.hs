@@ -19,8 +19,7 @@ import Circuit.Parser.Framing
 import Circuit.Parser.Json
 import Circuit.Parser.ProcessCompiler (compileProcess)
 import Circuit.Parser.Syntax (ParserSyntax, charS, manyS, runParserSyntaxIdentity, stringS, tryS)
-import Circuit.Post (Post (..), deliversTo)
-import Circuit.Shared (Stamped (..))
+import Circuit.Post (Addressed (..), PostF (..), Stamped (..), deliversTo)
 import Control.Applicative ((<|>))
 import Data.ByteString qualified as B
 import Data.Maybe (fromMaybe)
@@ -294,35 +293,41 @@ framingTime =
   fromMaybe (error "axioma: invalid fixed timestamp") $
     parseTimeM False defaultTimeLocale "%Y-%m-%dT%H:%M:%S" "2026-08-03T23:10:25"
 
-stored :: Stored
+stored :: TimedPost
 stored =
   Stamped
     framingTime
-    (Post 42 ["kimi"] ["yin", "stack-org"] [3, 5] "hello \nworld ♪")
+    (Stamped 42 (PostF (Addressed ["kimi"] ["yin", "stack-org"]) (Addressed [] [3, 5]) "hello \nworld ♪"))
 
-plainStored :: Stored
-plainStored =
+plainWirePost :: TimedPost
+plainWirePost =
   Stamped
     framingTime
-    (Post 7 ["a"] ["b"] [2] "body")
+    (Stamped 7 (PostF (Addressed ["a"] ["b"]) (Addressed [] [2]) "body"))
 
-discardStored :: Stored
-discardStored =
+discardWirePost :: TimedPost
+discardWirePost =
   Stamped
     framingTime
-    (Post 7 ["a"] [] [2] "body")
+    (Stamped 7 (PostF (Addressed ["a"] []) (Addressed [] [2]) "body"))
 
-anonymousStored :: Stored
-anonymousStored =
+anonymousWirePost :: TimedPost
+anonymousWirePost =
   Stamped
     framingTime
-    (Post 7 [] ["b"] [2] "body")
+    (Stamped 7 (PostF (Addressed [] ["b"]) (Addressed [] [2]) "body"))
 
-secondStored :: Stored
-secondStored =
+emptyNameWirePost :: TimedPost
+emptyNameWirePost =
   Stamped
     framingTime
-    (Post 43 ["yin"] ["kimi"] [] "next")
+    (Stamped 7 (PostF (Addressed [""] [""]) (Addressed [] [2]) "body"))
+
+secondWirePost :: TimedPost
+secondWirePost =
+  Stamped
+    framingTime
+    (Stamped 43 (PostF (Addressed ["yin"] ["kimi"]) (Addressed [] []) "next"))
 
 -- | The August fleet log's single malformed row, verbatim
 -- (@~/.config/free-agent-bus/log.jsonl@, line 269): a null id and a
@@ -348,14 +353,14 @@ augustFleetLog =
     augustPadding = 291893 - 267 * T.length prefixUnit - T.length emptyBodyUnit
 
 storedFields :: [(T.Text, Json)]
-storedFields = case encodeStored stored of
+storedFields = case encodeTimedPost stored of
   JObject fields -> fields
-  _ -> error "axioma: encodeStored produced a non-object"
+  _ -> error "axioma: encodeTimedPost produced a non-object"
 
 plainFields :: [(T.Text, Json)]
-plainFields = case encodeStored plainStored of
+plainFields = case encodeTimedPost plainWirePost of
   JObject fields -> fields
-  _ -> error "axioma: encodeStored produced a non-object"
+  _ -> error "axioma: encodeTimedPost produced a non-object"
 
 objectRow :: [(T.Text, Json)] -> T.Text
 objectRow = decodeUtf8 . encodeJson . JObject
@@ -386,50 +391,48 @@ rejectRow name expected input =
 framingCases :: [String]
 framingCases =
   concat
-    [ check "framing stamped roundtrip" (Right stored) (decodeRow (encodeRow stored)),
-      check "framing plain roundtrip" (Right plainStored) (decodeRow (encodeRow plainStored)),
-      check "framing anonymous authors roundtrip" (Right anonymousStored) (decodeRow (encodeRow anonymousStored)),
+    [ check "framing post roundtrip" (Right (stamped stored)) (decodePost (encodePost (stamped stored))),
+      check "framing timestamp roundtrip" (Right framingTime) (decodeUTCTime (encodeUTCTime framingTime)),
+      check "framing stamped roundtrip" (Right stored) (decodeRow (encodeRow stored)),
+      check "framing plain roundtrip" (Right plainWirePost) (decodeRow (encodeRow plainWirePost)),
+      check "framing anonymous authors roundtrip" (Right anonymousWirePost) (decodeRow (encodeRow anonymousWirePost)),
       check
         "framing legacy singleton author and thread decode"
-        (Right plainStored)
+        (Right plainWirePost)
         (decodeRow (objectRow (("from", JString "a") : ("thread", JArray (V.fromList [JNumber 2])) : filter ((`notElem` ["from", "edge"]) . fst) plainFields))),
       check
-        "framing empty recipient normalises"
-        (Right discardStored)
-        (decodeRow (changedPlainRow "to" (JArray (V.fromList [JString ""])))),
+        "framing empty names decode unchanged"
+        (Right emptyNameWirePost)
+        (decodeRow (objectRow (("from", JString "") : ("to", JArray (V.fromList [JString ""])) : filter ((`notElem` ["from", "to"]) . fst) plainFields))),
       check
-        "framing empty recipient delivers nowhere"
-        (Right False)
-        (fmap (\stored' -> deliversTo (stamped stored') ["a", "b"]) (decodeRow (changedPlainRow "to" (JArray (V.fromList [JString ""]))))),
-      -- The discriminating case: ["a", "b"] is a subscription list on which a
-      -- core `deliversTo` would agree with or without the normalisation, so it
-      -- cannot witness the legacy discard convention. [""] is a subscriber the
-      -- empty string would hit if the decoder passed ["\""] through.
+        "framing mixed empty recipient is preserved"
+        (Right ["yin", ""])
+        (fmap (to . addressed . stamped . stamped) (decodeRow (changedPlainRow "to" (JArray (V.fromList [JString "yin", JString ""]))))),
       check
-        "framing empty recipient does not deliver to the empty subscription"
-        (Right False)
-        (fmap (\stored' -> deliversTo (stamped stored') [""]) (decodeRow (changedPlainRow "to" (JArray (V.fromList [JString ""]))))),
+        "framing empty recipient delivers to the empty name"
+        (Right True)
+        (fmap (\stored' -> deliversTo (stamped stored') [""]) (decodeRow (encodeRow emptyNameWirePost))),
       check
         "framing empty audience delivers nowhere"
         (Right False)
-        (fmap (\stored' -> deliversTo (stamped stored') ["a", "b"]) (decodeRow (encodeRow discardStored))),
+        (fmap (\stored' -> deliversTo (stamped stored') ["a", "b"]) (decodeRow (encodeRow discardWirePost))),
       check
         "framing empty audience does not deliver to the empty subscription"
         (Right False)
-        (fmap (\stored' -> deliversTo (stamped stored') [""]) (decodeRow (encodeRow discardStored))),
+        (fmap (\stored' -> deliversTo (stamped stored') [""]) (decodeRow (encodeRow discardWirePost))),
       check
         "framing named recipient delivers"
         (Right True)
-        (fmap (\stored' -> deliversTo (stamped stored') ["b"]) (decodeRow (encodeRow plainStored))),
+        (fmap (\stored' -> deliversTo (stamped stored') ["b"]) (decodeRow (encodeRow plainWirePost))),
       check "framing integral decimal id" (Right stored) (decodeRow (changedRow "id" (JNumber 42.0))),
       check
         "framing oldest-first encoding"
-        (encodeRow stored <> "\n" <> encodeRow secondStored <> "\n")
-        (encodeLog [stored, secondStored]),
+        (encodeRow stored <> "\n" <> encodeRow secondWirePost <> "\n")
+        (encodeLog [stored, secondWirePost]),
       check
         "framing oldest-first decoding and blank rows"
-        (Right [stored, secondStored])
-        (decodeLog ("\n" <> encodeRow stored <> "\n \t\n" <> encodeRow secondStored)),
+        (Right [stored, secondWirePost])
+        (decodeLog ("\n" <> encodeRow stored <> "\n \t\n" <> encodeRow secondWirePost)),
       rejectAt "framing mixed recipients" 1 0 (changedRow "to" (JArray (V.fromList [JString "yin", JNumber 0, JString "dropped"]))),
       rejectAt "framing mixed parents" 1 0 (changedRow "edge" (JArray (V.fromList [JNumber 3, JString "discarded"]))),
       rejectAt "framing negative parent" 1 0 (changedRow "edge" (JArray (V.fromList [JNumber (-1)]))),
@@ -438,7 +441,6 @@ framingCases =
       rejectRow "framing null id row error triple" (RowError 1 0 "id/edge: expected number") (changedRow "id" JNull),
       rejectAt "framing fractional id" 1 0 (changedRow "id" (JNumber 42.5)),
       rejectAt "framing sender type" 1 0 (changedRow "from" (JBool True)),
-      rejectAt "framing empty sender" 1 0 (changedRow "from" (JString "")),
       rejectAt "framing timestamp type" 1 0 (changedRow "ts" (JNumber 0)),
       rejectAt "framing malformed timestamp" 1 0 (changedRow "ts" (JString "not-a-time")),
       check "framing legacy channel is ignored as an unknown field" (Right stored) (decodeRow (changedRow "channel" (JBool False))),

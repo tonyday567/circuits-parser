@@ -8,10 +8,12 @@
   captured/scanned input sources. Whole-stream results, backtracking, and
   leftovers remain with `runParserSyntax`/`runParser`.
 - Added `Circuit.Parser.Framing`: strict JSON/JSONL framing for stamped text
-  posts (`Stored`, `encodeStored`/`decodeStored`, `encodeRow`/`decodeRow`,
-  `encodeLog`/`decodeLog`). Logs stay oldest-first and a malformed row is
-  rejected with its row number, offset and reason rather than dropped. Rows
-  carry sender, audience, ancestry, and body without a separate channel field.
+  posts. `TimedPost` composes the `Post`, `Stamped`, and `UTCTime` JSON codecs,
+  keeping the timestamp as a flat `ts` field. `encodeRow`/`decodeRow` and
+  `encodeLog`/`decodeLog` keep logs oldest-first and reject a malformed row
+  with its row number, offset and reason rather than dropping it. Rows carry
+  sender, audience, ancestry, and body without a separate channel field. Empty
+  names round trip as ordinary text rather than being normalised or rejected.
 - Added `span`, `span1`, and `peek` to `Circuit.Parser`.
 - `sepBy1` now commits: a trailing separator is a parse failure rather than
   being silently swallowed. Use `try` around the separator if you genuinely
