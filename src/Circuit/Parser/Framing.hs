@@ -30,8 +30,6 @@ module Circuit.Parser.Framing
   ( TimedPost,
     encodePost,
     decodePost,
-    encodeStamped,
-    decodeStamped,
     encodeUTCTime,
     decodeUTCTime,
     encodeTimedPost,
@@ -46,7 +44,7 @@ where
 
 import Circuit.Parser.Json (Json (..), decodeJson, encodeJson)
 import Circuit.Parser.Json.Lexer qualified as Lexer
-import Circuit.Post (Addressed (..), Post, PostF (..), Stamp (..), Stamped (..))
+import Circuit.Post (Post (..))
 import Data.ByteString qualified as B
 import Data.Maybe (catMaybes)
 import Data.Scientific (Scientific, base10Exponent, coefficient)
@@ -59,29 +57,16 @@ import Numeric.Natural (Natural)
 import Prelude
 
 -- | A text post with its UTC timestamp. Post identity lives in the post.
-type TimedPost = Stamped UTCTime (Post [] Text Text)
+type TimedPost = (UTCTime, Post Natural [] Text Text)
 
 -- | Encode a text post as a JSON object.
-encodePost :: Post [] Text Text -> Json
+encodePost :: Post Natural [] Text Text -> Json
 encodePost = JObject . postFields
 
 -- | Decode a text post from a JSON object.
-decodePost :: Json -> Either Text (Post [] Text Text)
+decodePost :: Json -> Either Text (Post Natural [] Text Text)
 decodePost (JObject fields) = decodePostFields fields
 decodePost _ = Left "post: expected object"
-
--- | Encode an annotation as one named field on a JSON object payload.
-encodeStamped :: Text -> (s -> Json) -> (p -> [(Text, Json)]) -> Stamped s p -> Json
-encodeStamped key encodeAnnotation encodeFields (Stamped annotation p) =
-  JObject ((key, encodeAnnotation annotation) : encodeFields p)
-
--- | Decode one named annotation field together with its JSON object payload.
-decodeStamped :: Text -> (Json -> Either Text s) -> ([(Text, Json)] -> Either Text p) -> Json -> Either Text (Stamped s p)
-decodeStamped key decodeAnnotation decodeFields (JObject fields) = do
-  annotation <- required key fields >>= decodeAnnotation
-  p <- decodeFields fields
-  pure (Stamped annotation p)
-decodeStamped _ _ _ _ = Left "stamped value: expected object"
 
 -- | Encode a UTC timestamp using second precision.
 encodeUTCTime :: UTCTime -> Json
@@ -98,33 +83,34 @@ decodeUTCTime _ = Left "ts: expected string"
 
 -- | Encode a timestamp and a post as one flat JSON object.
 encodeTimedPost :: TimedPost -> Json
-encodeTimedPost = encodeStamped "ts" encodeUTCTime postFields
+encodeTimedPost (timestamp, p) =
+  JObject (("ts", encodeUTCTime timestamp) : postFields p)
 
 -- | Decode a timestamp and a post from one flat JSON object.
 decodeTimedPost :: Json -> Either Text TimedPost
-decodeTimedPost = decodeStamped "ts" decodeUTCTime decodePostFields
+decodeTimedPost (JObject fields) = do
+  timestamp <- required "ts" fields >>= decodeUTCTime
+  p <- decodePostFields fields
+  pure (timestamp, p)
+decodeTimedPost _ = Left "timed post: expected object"
 
-postFields :: Post [] Text Text -> [(Text, Json)]
+postFields :: Post Natural [] Text Text -> [(Text, Json)]
 postFields p =
-  [ ("id", number (stamp p)),
-    ("from", JArray (V.fromList (JString <$> from addressing))),
-    ("to", JArray (V.fromList (JString <$> to addressing))),
-    ("edge", JArray (V.fromList (number <$> to edges))),
-    ("body", JString (post body))
+  [ ("id", identityNumber (stamp p)),
+    ("from", JArray (V.fromList (JString <$> from p))),
+    ("to", JArray (V.fromList (JString <$> to p))),
+    ("edge", JArray (V.fromList (identityNumber <$> edge p))),
+    ("body", JString (post p))
   ]
-  where
-    body = stamped p
-    addressing = addressed body
-    edges = edged body
 
-decodePostFields :: [(Text, Json)] -> Either Text (Post [] Text Text)
+decodePostFields :: [(Text, Json)] -> Either Text (Post Natural [] Text Text)
 decodePostFields fields = do
-  i <- required "id" fields >>= postStamp
+  i <- required "id" fields >>= postIdentity
   authors <- authorsField fields
   audience <- arrayField "to" (text "to") fields
   provenance <- edgeField fields
   content <- required "body" fields >>= text "body"
-  pure (Stamped i (PostF (Addressed authors audience) (Addressed [] provenance) content))
+  pure (Post i authors audience provenance content)
 
 -- | A malformed JSONL row.
 data RowError = RowError
@@ -134,11 +120,11 @@ data RowError = RowError
   }
   deriving (Eq, Show)
 
--- | Encode one stamped JSONL row, without its line terminator.
+-- | Encode one timed JSONL row, without its line terminator.
 encodeRow :: TimedPost -> Text
 encodeRow = decodeUtf8 . encodeJson . encodeTimedPost
 
--- | Decode one stamped JSONL row. A row that is not one timed post is
+-- | Decode one timed JSONL row. A row that is not one timed post is
 -- rejected with a reason; a JSON syntax failure carries the lexer's byte
 -- offset inside the row when the lexer can name one.
 decodeRow :: Text -> Either Text TimedPost
@@ -205,20 +191,20 @@ authorsField fields =
     value@(JString _) -> pure <$> text "from" value
     _ -> Left "from: expected string or array"
 
-edgeField :: [(Text, Json)] -> Either Text [Stamp]
+edgeField :: [(Text, Json)] -> Either Text [Natural]
 edgeField fields =
   case values "edge" fields of
-    [] -> arrayField "thread" postStamp fields
-    [_] -> arrayField "edge" postStamp fields
+    [] -> arrayField "thread" postIdentity fields
+    [_] -> arrayField "edge" postIdentity fields
     _ -> Left "edge: duplicate"
 
-postStamp :: Json -> Either Text Stamp
-postStamp (JNumber value) =
-  maybe (Left "id/edge: expected nonnegative integer") (Right . Stamp) (naturalNumber value)
-postStamp _ = Left "id/edge: expected number"
+postIdentity :: Json -> Either Text Natural
+postIdentity (JNumber value) =
+  maybe (Left "id/edge: expected nonnegative integer") Right (naturalNumber value)
+postIdentity _ = Left "id/edge: expected number"
 
-number :: Stamp -> Json
-number (Stamp i) = JNumber (fromIntegral i)
+identityNumber :: Natural -> Json
+identityNumber i = JNumber (fromIntegral i)
 
 naturalNumber :: Scientific -> Maybe Natural
 naturalNumber value

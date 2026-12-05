@@ -19,7 +19,7 @@ import Circuit.Parser.Framing
 import Circuit.Parser.Json
 import Circuit.Parser.ProcessCompiler (compileProcess)
 import Circuit.Parser.Syntax (ParserSyntax, charS, manyS, runParserSyntaxIdentity, stringS, tryS)
-import Circuit.Post (Addressed (..), PostF (..), Stamped (..), deliversTo)
+import Circuit.Post (Post (..), deliversTo)
 import Control.Applicative ((<|>))
 import Data.ByteString qualified as B
 import Data.Maybe (fromMaybe)
@@ -295,39 +295,39 @@ framingTime =
 
 stored :: TimedPost
 stored =
-  Stamped
+  (,)
     framingTime
-    (Stamped 42 (PostF (Addressed ["kimi"] ["yin", "stack-org"]) (Addressed [] [3, 5]) "hello \nworld ♪"))
+    (Post 42 ["kimi"] ["yin", "stack-org"] [3, 5] "hello \nworld ♪")
 
 plainWirePost :: TimedPost
 plainWirePost =
-  Stamped
+  (,)
     framingTime
-    (Stamped 7 (PostF (Addressed ["a"] ["b"]) (Addressed [] [2]) "body"))
+    (Post 7 ["a"] ["b"] [2] "body")
 
 discardWirePost :: TimedPost
 discardWirePost =
-  Stamped
+  (,)
     framingTime
-    (Stamped 7 (PostF (Addressed ["a"] []) (Addressed [] [2]) "body"))
+    (Post 7 ["a"] [] [2] "body")
 
 anonymousWirePost :: TimedPost
 anonymousWirePost =
-  Stamped
+  (,)
     framingTime
-    (Stamped 7 (PostF (Addressed [] ["b"]) (Addressed [] [2]) "body"))
+    (Post 7 [] ["b"] [2] "body")
 
 emptyNameWirePost :: TimedPost
 emptyNameWirePost =
-  Stamped
+  (,)
     framingTime
-    (Stamped 7 (PostF (Addressed [""] [""]) (Addressed [] [2]) "body"))
+    (Post 7 [""] [""] [2] "body")
 
 secondWirePost :: TimedPost
 secondWirePost =
-  Stamped
+  (,)
     framingTime
-    (Stamped 43 (PostF (Addressed ["yin"] ["kimi"]) (Addressed [] []) "next"))
+    (Post 43 ["yin"] ["kimi"] [] "next")
 
 -- | The August fleet log's single malformed row, verbatim
 -- (@~/.config/free-agent-bus/log.jsonl@, line 269): a null id and a
@@ -391,9 +391,9 @@ rejectRow name expected input =
 framingCases :: [String]
 framingCases =
   concat
-    [ check "framing post roundtrip" (Right (stamped stored)) (decodePost (encodePost (stamped stored))),
+    [ check "framing post roundtrip" (Right (snd stored)) (decodePost (encodePost (snd stored))),
       check "framing timestamp roundtrip" (Right framingTime) (decodeUTCTime (encodeUTCTime framingTime)),
-      check "framing stamped roundtrip" (Right stored) (decodeRow (encodeRow stored)),
+      check "framing timed roundtrip" (Right stored) (decodeRow (encodeRow stored)),
       check "framing plain roundtrip" (Right plainWirePost) (decodeRow (encodeRow plainWirePost)),
       check "framing anonymous authors roundtrip" (Right anonymousWirePost) (decodeRow (encodeRow anonymousWirePost)),
       check
@@ -407,23 +407,23 @@ framingCases =
       check
         "framing mixed empty recipient is preserved"
         (Right ["yin", ""])
-        (fmap (to . addressed . stamped . stamped) (decodeRow (changedPlainRow "to" (JArray (V.fromList [JString "yin", JString ""]))))),
+        (fmap (to . snd) (decodeRow (changedPlainRow "to" (JArray (V.fromList [JString "yin", JString ""]))))),
       check
         "framing empty recipient delivers to the empty name"
         (Right True)
-        (fmap (\stored' -> deliversTo (stamped stored') [""]) (decodeRow (encodeRow emptyNameWirePost))),
+        (fmap (\stored' -> deliversTo (snd stored') [""]) (decodeRow (encodeRow emptyNameWirePost))),
       check
         "framing empty audience delivers nowhere"
         (Right False)
-        (fmap (\stored' -> deliversTo (stamped stored') ["a", "b"]) (decodeRow (encodeRow discardWirePost))),
+        (fmap (\stored' -> deliversTo (snd stored') ["a", "b"]) (decodeRow (encodeRow discardWirePost))),
       check
         "framing empty audience does not deliver to the empty subscription"
         (Right False)
-        (fmap (\stored' -> deliversTo (stamped stored') [""]) (decodeRow (encodeRow discardWirePost))),
+        (fmap (\stored' -> deliversTo (snd stored') [""]) (decodeRow (encodeRow discardWirePost))),
       check
         "framing named recipient delivers"
         (Right True)
-        (fmap (\stored' -> deliversTo (stamped stored') ["b"]) (decodeRow (encodeRow plainWirePost))),
+        (fmap (\stored' -> deliversTo (snd stored') ["b"]) (decodeRow (encodeRow plainWirePost))),
       check "framing integral decimal id" (Right stored) (decodeRow (changedRow "id" (JNumber 42.0))),
       check
         "framing oldest-first encoding"
