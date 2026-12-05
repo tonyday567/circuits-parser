@@ -197,7 +197,7 @@ skipElems ts = skipValue ts >>= afterElem
 -- | Flat extraction: one object, values as raw slices.
 --
 -- "Flat" is one level of object nesting, not one level of value: a transcript
--- line carries @\"to\":[]@ and @\"thread\":[3,10]@, so arrays of scalars are in
+-- line carries @\"to\":[]@ and @\"edge\":[3,10]@, so arrays of scalars are in
 -- the subset and their bytes come back as a slice. A nested object is refused,
 -- because that is a different shape of document.
 --
@@ -217,8 +217,8 @@ skipElems ts = skipValue ts >>= afterElem
 -- >>> flatFields (C.pack "{\"a\":1,\"b\":\"x\",\"c\":true}")
 -- Right [("a","1"),("b","x"),("c","true")]
 --
--- >>> flatFields (C.pack "{\"to\":[],\"thread\":[3,10]}")
--- Right [("to","[]"),("thread","[3,10]")]
+-- >>> flatFields (C.pack "{\"to\":[],\"edge\":[3,10]}")
+-- Right [("to","[]"),("edge","[3,10]")]
 --
 -- >>> flatFields (C.pack "{\"a\":{\"b\":1}}")
 -- Left "nested object is not flat"

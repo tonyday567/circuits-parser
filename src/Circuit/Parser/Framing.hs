@@ -2,11 +2,11 @@
 
 -- | Concrete JSON and JSONL framing for text posts.
 --
--- A stored row carries @id@, @ts@, @from@, @to@, @edge@ and @body@.
+-- A stored row carries @id@, @ts@, @from@, @to@, @edge@ and @post@.
 -- Timestamps use second-precision UTC in @%Y-%m-%dT%H:%M:%S@ form. Unknown
 -- fields are ignored. Authors and recipients are possibly empty lists of
 -- text names; empty routing uses an empty list. Legacy singleton string
--- authors and @thread@ are accepted on decode.
+-- authors are accepted on decode; legacy @thread@ is not.
 --
 -- Logs are oldest first, and encoding preserves that order. 'decodeLog'
 -- ignores blank rows and rejects the first malformed row rather than
@@ -30,6 +30,7 @@ module Circuit.Parser.Framing
   ( TimedPost,
     encodePost,
     decodePost,
+    decodePendingPost,
     encodeUTCTime,
     decodeUTCTime,
     encodeTimedPost,
@@ -44,7 +45,7 @@ where
 
 import Circuit.Parser.Json (Json (..), decodeJson, encodeJson)
 import Circuit.Parser.Json.Lexer qualified as Lexer
-import Circuit.Post (Post (..))
+import Circuit.Post (PendingPost, Post (..))
 import Data.ByteString qualified as B
 import Data.Maybe (catMaybes)
 import Data.Scientific (Scientific, base10Exponent, coefficient)
@@ -67,6 +68,13 @@ encodePost = JObject . postFields
 decodePost :: Json -> Either Text (Post Natural [] Text Text)
 decodePost (JObject fields) = decodePostFields fields
 decodePost _ = Left "post: expected object"
+
+-- | Decode a post awaiting its commit stamp. The input uses the same @from@,
+-- @to@, @edge@, and @post@ fields as a stored post; @id@ and @ts@ are not
+-- required. Unknown fields remain ignored.
+decodePendingPost :: Json -> Either Text (PendingPost Natural [] Text Text)
+decodePendingPost (JObject fields) = decodePendingPostFields fields
+decodePendingPost _ = Left "post: expected object"
 
 -- | Encode a UTC timestamp using second precision.
 encodeUTCTime :: UTCTime -> Json
@@ -100,17 +108,22 @@ postFields p =
     ("from", JArray (V.fromList (JString <$> from p))),
     ("to", JArray (V.fromList (JString <$> to p))),
     ("edge", JArray (V.fromList (identityNumber <$> edge p))),
-    ("body", JString (post p))
+    ("post", JString (post p))
   ]
 
 decodePostFields :: [(Text, Json)] -> Either Text (Post Natural [] Text Text)
 decodePostFields fields = do
   i <- required "id" fields >>= postIdentity
+  pending <- decodePendingPostFields fields
+  pure (pending i)
+
+decodePendingPostFields :: [(Text, Json)] -> Either Text (PendingPost Natural [] Text Text)
+decodePendingPostFields fields = do
   authors <- authorsField fields
   audience <- arrayField "to" (text "to") fields
   provenance <- edgeField fields
-  content <- required "body" fields >>= text "body"
-  pure (Post i authors audience provenance content)
+  content <- required "post" fields >>= text "post"
+  pure (\i -> Post i authors audience provenance content)
 
 -- | A malformed JSONL row.
 data RowError = RowError
@@ -192,11 +205,7 @@ authorsField fields =
     _ -> Left "from: expected string or array"
 
 edgeField :: [(Text, Json)] -> Either Text [Natural]
-edgeField fields =
-  case values "edge" fields of
-    [] -> arrayField "thread" postIdentity fields
-    [_] -> arrayField "edge" postIdentity fields
-    _ -> Left "edge: duplicate"
+edgeField = arrayField "edge" postIdentity
 
 postIdentity :: Json -> Either Text Natural
 postIdentity (JNumber value) =

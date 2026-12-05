@@ -339,18 +339,18 @@ augustNullIdRow =
   "{\"id\": null, \"ts\": \"2026-08-07T01:01:14.369092+00:00\", \"from\": \"scanner-4\", \"to\": [\"pitboss\"], \"thread\": [], \"body\": \"scanner-4 DONE: archive-dag-report-scanner-4.md — posts 133..176, lines 133..176\"}"
 
 -- | The August failure at its original position. Two hundred sixty-eight valid
--- rows precede the verbatim bad row; padding the last valid body puts its
+-- rows precede the verbatim bad row; padding the last valid post puts its
 -- zero-based character offset at 291893 without shipping a generated fixture.
 augustFleetLog :: T.Text
 augustFleetLog =
   T.replicate 267 prefixUnit
-    <> changedRow "body" (JString (T.replicate augustPadding "x"))
+    <> changedRow "post" (JString (T.replicate augustPadding "x"))
     <> "\n"
     <> augustNullIdRow
   where
     prefixUnit = encodeRow stored <> "\n"
-    emptyBodyUnit = changedRow "body" (JString "") <> "\n"
-    augustPadding = 291893 - 267 * T.length prefixUnit - T.length emptyBodyUnit
+    emptyPostUnit = changedRow "post" (JString "") <> "\n"
+    augustPadding = 291893 - 267 * T.length prefixUnit - T.length emptyPostUnit
 
 storedFields :: [(T.Text, Json)]
 storedFields = case encodeTimedPost stored of
@@ -392,14 +392,25 @@ framingCases :: [String]
 framingCases =
   concat
     [ check "framing post roundtrip" (Right (snd stored)) (decodePost (encodePost (snd stored))),
+      check "framing pending post roundtrip" (Right (snd stored)) (fmap ($ 42) (decodePendingPost (encodePost (snd stored)))),
       check "framing timestamp roundtrip" (Right framingTime) (decodeUTCTime (encodeUTCTime framingTime)),
       check "framing timed roundtrip" (Right stored) (decodeRow (encodeRow stored)),
       check "framing plain roundtrip" (Right plainWirePost) (decodeRow (encodeRow plainWirePost)),
       check "framing anonymous authors roundtrip" (Right anonymousWirePost) (decodeRow (encodeRow anonymousWirePost)),
       check
-        "framing legacy singleton author and thread decode"
+        "framing legacy singleton author decode"
         (Right plainWirePost)
-        (decodeRow (objectRow (("from", JString "a") : ("thread", JArray (V.fromList [JNumber 2])) : filter ((`notElem` ["from", "edge"]) . fst) plainFields))),
+        (decodeRow (objectRow (("from", JString "a") : filter ((/= "from") . fst) plainFields))),
+      rejectAt
+        "framing legacy thread rejected"
+        1
+        0
+        (objectRow (("thread", JArray (V.fromList [JNumber 2])) : filter ((/= "edge") . fst) plainFields)),
+      rejectAt
+        "framing legacy body rejected"
+        1
+        0
+        (objectRow (("body", JString "legacy") : filter ((/= "post") . fst) plainFields)),
       check
         "framing empty names decode unchanged"
         (Right emptyNameWirePost)
@@ -446,12 +457,12 @@ framingCases =
       check "framing legacy channel is ignored as an unknown field" (Right stored) (decodeRow (changedRow "channel" (JBool False))),
       rejectAt "framing recipients type" 1 0 (changedRow "to" (JString "yin")),
       rejectAt "framing parents type" 1 0 (changedRow "edge" (JObject [])),
-      rejectAt "framing body type" 1 0 (changedRow "body" (JNumber 1)),
+      rejectAt "framing post content type" 1 0 (changedRow "post" (JNumber 1)),
       rejectAt "framing missing recipients" 1 0 (objectRow (filter ((/= "to") . fst) storedFields)),
       rejectAt "framing missing id" 1 0 (objectRow (filter ((/= "id") . fst) storedFields)),
       rejectAt "framing missing timestamp" 1 0 (objectRow (filter ((/= "ts") . fst) storedFields)),
       rejectAt "framing missing sender" 1 0 (objectRow (filter ((/= "from") . fst) storedFields)),
-      rejectAt "framing missing body" 1 0 (objectRow (filter ((/= "body") . fst) storedFields)),
+      rejectAt "framing missing post content" 1 0 (objectRow (filter ((/= "post") . fst) storedFields)),
       rejectAt "framing duplicate id" 1 0 (objectRow (storedFields ++ [("id", JNumber 42)])),
       rejectAt "framing legacy triple rejected" 1 0 "{\"ts\":\"2026-08-03T12:00:00\",\"sender\":\"kimi\",\"body\":\"legacy\"}",
       rejectAt "framing legacy bracket rejected" 1 0 "[2026-08-03T12:00:00] kimi: legacy",
